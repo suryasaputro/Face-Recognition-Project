@@ -21,6 +21,7 @@ FaceRecognitionProject/
 │   ├── Ariel/           # Foto-foto wajah Ariel (min 5-15 foto)
 │   └── Surya/           # Foto-foto wajah Surya (min 5-15 foto)
 ├── templates/
+│   ├── css/            # CSS untuk template (dilayani oleh `/css/app.css`)
 │   └── index.html       # Web UI (Canvas video + controls)
 ├── face_recognition_web.py    # Flask backend (main app)
 ├── firebase_config.py         # Firebase configuration
@@ -58,6 +59,7 @@ pip install -r requirements.txt
 - `opencv-python` - Video processing
 - `firebase-admin` - Firebase SDK
 - `numpy`, `scikit-learn` - Data processing
+- `protobuf==4.23.4` - Memperbaiki `MessageFactory` yang dipakai MediaPipe agar server bisa booting
 
 ### 3. Setup Firebase (Optional)
 
@@ -100,6 +102,8 @@ python face_recognition_web.py
 # Terminal 2 (optional): Monitor logs
 tail -f server.log
 ```
+
+Setelah perintah di atas dijalankan, akan langsung nampak baris `Localhost: http://localhost:5000 (Flask is about to start)` sebelum Flask mulai melayani request.
 
 **Buka browser:**
 ```
@@ -154,6 +158,7 @@ POST /api/dataset/load   → Load dataset embeddings
 GET  /api/status    → Current status + detection
 GET  /api/history   → Detection history array
 GET  /api/debug     → Debug info
+GET  /css/app.css   → Stylesheet untuk template (dilayani dari `templates/css`)
 ```
 
 ## 📊 Performance
