@@ -1,0 +1,62 @@
+# Python Virtual Environment
+venv/
+env/
+ENV/
+.venv
+
+# Firebase Credentials (IMPORTANT - JANGAN PUSH KE GITHUB!)
+serviceAccountKey.json
+*.pem
+*.key
+
+# Face Recognition Dataset (data pribadi)
+dataset/
+
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+*.sublime-project
+*.sublime-workspace
+
+# DeepFace Cache (bisa dihapus)
+.deepface/
+*.h5
+
+# Logs & Temp Files
+*.log
+*.tmp
+*.temp
+*.bak
+screenshot_*.jpg
+screenshots/
+
+# OS
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
