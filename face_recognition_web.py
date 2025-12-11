@@ -381,7 +381,7 @@ def api_start_camera():
     
     try:
         is_running = True
-        cap = cv2.VideoCapture(0)
+        cap = cv2.VideoCapture(1)
         
         # Check if camera opened successfully
         if not cap.isOpened():
