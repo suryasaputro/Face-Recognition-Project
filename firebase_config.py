@@ -40,9 +40,9 @@ def init_firebase():
         # Load credentials
         cred = credentials.Certificate(service_account_path)
         
-        # Initialize Firebase dengan database URL
+        # Initialize Firebase dengan database URL (asia-southeast1 region)
         firebase_admin.initialize_app(cred, {
-            'databaseURL': 'https://face-recognition-project-794a5-default-rtdb.firebaseio.com'
+            'databaseURL': 'https://face-recognition-project-f79a5-default-rtdb.asia-southeast1.firebasedatabase.app'
         })
         print("[INFO] Firebase connected ✓")
         return True
@@ -75,13 +75,17 @@ def save_face_detection(person_name, confidence_score, image_path=None):
             'image_path': image_path or 'none'
         }
         
+        print(f"[DEBUG] Firebase: Saving {person_name} (confidence: {confidence_score})")
+        
         # Push ke database
+        ref = db.reference('detections')
         ref.push(detection_data)
-        # Successfully saved (silent)
+        
+        print(f"[DEBUG] ✓ Saved to Firebase: {person_name}")
         return True
         
     except Exception as e:
-        # Silent fail - Firebase optional
+        print(f"[DEBUG] ✗ Firebase error: {str(e)}")
         return False
 
 

@@ -9,9 +9,6 @@ serviceAccountKey.json
 *.pem
 *.key
 
-# Face Recognition Dataset (data pribadi)
-dataset/
-
 # Python Cache
 __pycache__/
 *.pyc

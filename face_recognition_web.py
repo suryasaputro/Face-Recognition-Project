@@ -10,7 +10,7 @@ $ python face_recognition_web.py
 Kemudian buka: http://localhost:5000
 """
 
-from flask import Flask, render_template, jsonify, request, Response
+from flask import Flask, render_template, jsonify, request, Response, send_from_directory
 from flask_cors import CORS
 import cv2
 import threading
@@ -33,6 +33,12 @@ logging.getLogger('tensorflow').setLevel(logging.ERROR)
 
 app = Flask(__name__)
 CORS(app)
+
+CSS_FOLDER = Path(__file__).parent / 'templates' / 'css'
+
+@app.route('/css/<path:filename>')
+def template_css(filename):
+    return send_from_directory(CSS_FOLDER, filename)
 
 # Suppress Flask logging
 log = logging.getLogger('werkzeug')
@@ -166,13 +172,13 @@ def recognition_thread():
                             known_face_embeddings
                         )[0]
                         
-                        threshold = 60
+                        threshold = 45  # Lebih lenient untuk 7 foto
                         min_distance = np.min(distances)
                         min_index = np.argmin(distances)
                         
                         confidence = max(0, 1 - (min_distance / threshold))
                         
-                        if min_distance < threshold and confidence > 0.6:
+                        if min_distance < threshold and confidence > 0.4:  # 0.6 → 0.4
                             person_name = known_face_names[min_index]
                             
                             # Update current detection SAFELY
@@ -476,4 +482,5 @@ def api_debug():
 
 if __name__ == '__main__':
     load_dataset()
+    print('Localhost: http://localhost:5000 (Flask is about to start)')
     app.run(debug=False, host='localhost', port=5000, use_reloader=False)
