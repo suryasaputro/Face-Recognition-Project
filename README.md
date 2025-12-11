@@ -222,14 +222,3 @@ Fitur yang bisa ditambahkan:
 - [Firebase Realtime Database](https://firebase.google.com/docs/database)
 - [Python Virtual Environment](https://docs.python.org/3/tutorial/venv.html)
 
-## 👨‍💻 Author
-
-Face Recognition Project - Universitas Tidar
-
-## 📄 License
-
-MIT License - Free to use and modify
-
----
-
-**Pertanyaan?** Check console output atau jalankan debug mode dengan menambah print statements di code!
