@@ -22,7 +22,7 @@ FaceRecognitionProject/
 │   └── Surya/               
 ├── templates/
 │   ├── css/
-    │   └── app.css            # CSS untuk template
+│   │   └── app.css            # CSS untuk template
 │   └── index.html             # Web UI (Canvas video + controls)
 ├── face_recognition_web.py    # Flask backend (main app)
 ├── firebase_config.py         # Firebase configuration
