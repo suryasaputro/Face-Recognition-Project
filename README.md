@@ -283,7 +283,6 @@ __pycache__/          # Python cache
 
 **JANGAN commit ke GitHub:**
 - ✅ `serviceAccountKey.json` - Private Firebase key
-- ✅ `dataset/` - Personal photos
 - ✅ Virtual environment folders
 
 Semua sudah di `.gitignore`!
@@ -296,11 +295,4 @@ Semua sudah di `.gitignore`!
 - [Firebase Realtime DB](https://firebase.google.com/docs/database)
 - [OpenCV Documentation](https://docs.opencv.org/)
 
-## 📝 License
-
-Untuk educational purposes.
-
-## 👥 Contributors
-
-Universitas Tidar - Face Recognition Project
 
