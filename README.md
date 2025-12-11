@@ -16,13 +16,14 @@ Aplikasi pengenalan wajah real-time menggunakan **MediaPipe**, **OpenCV**, **Fla
 
 ```
 FaceRecognitionProject/
-├── dataset/              # Folder foto wajah per orang
-│   ├── Adam/            # Foto-foto wajah Adam (min 5-15 foto)
-│   ├── Ariel/           # Foto-foto wajah Ariel (min 5-15 foto)
-│   └── Surya/           # Foto-foto wajah Surya (min 5-15 foto)
+├── dataset/                  # Folder foto wajah per orang
+│   ├── Adam/                 
+│   ├── Ariel/               
+│   └── Surya/               
 ├── templates/
-│   ├── css/            # CSS untuk template (dilayani oleh `/css/app.css`)
-│   └── index.html       # Web UI (Canvas video + controls)
+│   ├── css/
+    │   └── app.css            # CSS untuk template
+│   └── index.html             # Web UI (Canvas video + controls)
 ├── face_recognition_web.py    # Flask backend (main app)
 ├── firebase_config.py         # Firebase configuration
 ├── requirements.txt           # Python dependencies
