@@ -17,15 +17,18 @@ Aplikasi pengenalan wajah real-time menggunakan **HOG Feature Extraction**, **Ha
 
 ```
 FaceRecognitionProject/
-├── dataset/                  # Folder foto wajah per orang
-│   ├── Adam/                 
-│   ├── Ariel/               
+├── dataset/                    # Folder foto wajah per orang
+│   ├── Ariel/                  
+│   ├── Otmar/                 
 │   └── Surya/               
+├── models/                     # Trained model files
+│   └── face_recognition_model.pkl  # HOG embeddings model
 ├── templates/
 │   ├── css/
 │   │   └── app.css            # CSS untuk template
 │   └── index.html             # Web UI (Canvas video + controls)
-├── face_recognition_web.py    # Flask backend (main app)
+├── face_recognition_web.py    # Flask backend (main app) 🚀
+├── train_face_recognition.py  # Training script (generate model) 📚
 ├── firebase_config.py         # Firebase configuration
 ├── requirements.txt           # Python dependencies
 ├── serviceAccountKey.json     # Firebase credentials (JANGAN di-push!)
@@ -280,16 +283,36 @@ else:
 - API endpoints untuk web UI
 - ~500 lines of well-structured code
 
-### `train_face_recognition.py` (Training Script)
-- Train HOG embeddings dari dataset
-- Stores list of original embeddings (19 total, not means)
-- Preprocessing: Gamma correction + CLAHE
-- Model file format: pickle dict dengan keys:
-  - `known_embeddings`: list of 2025-d vectors
-  - `known_labels`: list of person names
-  - `known_names`: unique person names
-  - `label_count`: count per person
-  - `embedding_mean`, `embedding_std`: statistics
+### `train_face_recognition.py` (Training Script) 📚
+
+**Untuk training model dari dataset folder:**
+```bash
+python train_face_recognition.py
+```
+
+**Fungsi:**
+- Train HOG embeddings dari folder `dataset/` (subdirectory per orang)
+- Stores list of original embeddings (NOT mean per person)
+- Preprocessing: Gamma correction (γ=1.2) + CLAHE (clipLimit=2.0)
+- Saves trained model ke `models/face_recognition_model.pkl`
+
+**Model Output Format (pickle dict):**
+- `known_embeddings`: list of 2025-dimensional HOG vectors
+- `known_labels`: list of person names (correspondence dengan embeddings)
+- `known_names`: unique person names dalam dataset
+- `label_count`: dict, jumlah embedding per orang
+- `embedding_mean`, `embedding_std`: statistics untuk preprocessing
+
+**Dataset Structure:**
+```
+dataset/
+├── Ariel/
+│   ├── photo1.jpg ... photo15.jpg
+├── Otmar/
+│   ├── photo1.jpg ... photo15.jpg
+└── Surya/
+    ├── photo1.jpg ... photo15.jpg
+```
 
 ### `templates/index.html` (Web UI)
 - Canvas-based video streaming
@@ -309,21 +332,6 @@ else:
 - Pin versions untuk consistency
 - Install dengan: `pip install -r requirements.txt`
 
-### `.gitignore`
-```
-serviceAccountKey.json  # Firebase credentials
-dataset/               # Training data (optional)
-.venv/                # Virtual environment
-__pycache__/          # Python cache
-*.pyc                 # Compiled Python
-.DS_Store             # macOS files
-models/               # Optional: model files
-test_*.py             # Test scripts
-debug_*.py            # Debug scripts
-check_*.py            # Check scripts
-verify_*.py           # Verification scripts
-```
-
 ## 🔒 Keamanan
 
 **JANGAN commit ke GitHub:**
@@ -332,12 +340,38 @@ verify_*.py           # Verification scripts
 
 Semua sudah di `.gitignore`!
 
-## 📖 Referensi
+## 📖 Referensi & Dokumentasi
 
-- [MediaPipe Face Detection](https://google.github.io/mediapipe/solutions/face_detection.html)
-- [MediaPipe Face Mesh](https://google.github.io/mediapipe/solutions/face_mesh.html)
+**Face Detection & Feature Extraction:**
+- [Haar Cascade Classifiers](https://docs.opencv.org/master/db/d28/tutorial_cascade_classifier.html)
+- [HOG - Histogram of Oriented Gradients](https://scikit-image.org/docs/stable/auto_examples/features_detection/plot_hog.html)
+- [OpenCV Documentation](https://docs.opencv.org/)
+
+**Web Framework & Backend:**
 - [Flask Documentation](https://flask.palletsprojects.com/)
 - [Firebase Realtime DB](https://firebase.google.com/docs/database)
-- [OpenCV Documentation](https://docs.opencv.org/)
+
+**Machine Learning:**
+- [scikit-learn - Euclidean Distance](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.pairwise.euclidean_distances.html)
+- [scikit-image - Image Processing](https://scikit-image.org/)
+
+## 📌 Quick Start Commands
+
+```bash
+# Setup
+python -m venv .venv
+.venv\Scripts\activate  # Windows
+source .venv/bin/activate  # Linux/Mac
+pip install -r requirements.txt
+
+# Training (jika mengubah dataset)
+python train_face_recognition.py
+
+# Run application
+python face_recognition_web.py
+
+# Access web app
+http://localhost:5000
+```
 
 
