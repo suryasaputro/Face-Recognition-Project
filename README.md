@@ -245,10 +245,15 @@ else:
 - Preprocessing: Gamma correction (γ=1.2) + CLAHE (clipLimit=2.0)
 
 **Embedding Storage:**
-- Format: List of original embeddings (19 total)
-- Per-person distribution: Ariel (2), Otmar (3), Surya (14)
-- Previous format: Mean embeddings (3 total) - deprecated
-- Model loads both formats for backward compatibility
+- Format: Pickle file (`models/face_recognition_model.pkl`)
+- Structure: Dictionary dengan keys:
+  - `known_embeddings`: **List** of 2025-dimensional HOG vectors (ALL original embeddings)
+  - `known_labels`: **List** of person names (correspondence dengan embeddings array)
+  - `known_names`: Unique person names dalam dataset
+  - `label_count`: Dict, count embeddings per person
+  - `embedding_mean`, `embedding_std`: Statistics untuk preprocessing
+- Per-person distribution: Ariel (2), Otmar (3), Surya (14) = 19 total embeddings
+- **NOT mean per person** - stores ALL original embeddings untuk flexibility
 
 **Matching:**
 - Euclidean distance: sqrt(sum((a - b)^2))
