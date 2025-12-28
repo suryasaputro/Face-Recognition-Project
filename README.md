@@ -99,23 +99,29 @@ dataset/
 
 ## 💻 Cara Menjalankan
 
+**Step 1: Install Dependencies**
 ```bash
-# Terminal 1: Start Flask server
-python face_recognition_web.py
-
-# Terminal 2 (optional): Monitor logs
-tail -f server.log
+pip install -r requirements.txt
 ```
 
-Setelah perintah di atas dijalankan, akan langsung nampak baris `Localhost: http://localhost:5000 (Flask is about to start)` sebelum Flask mulai melayani request.
+**Step 2: Train Model (PENTING!)**
+```bash
+python train_face_recognition.py
+```
+Ini akan generate `models/face_recognition_model.pkl` dari folder `dataset/`
 
-**Buka browser:**
+**Step 3: Run Web Application**
+```bash
+python face_recognition_web.py
+```
+
+**Step 4: Buka browser**
 ```
 http://localhost:5000
 ```
 
 **UI Controls:**
-- **📁 Load Dataset** - Load embeddings dari folder `dataset/`
+- **📁 Load Dataset** - Load embeddings dari model
 - **▶ Start Camera** - Mulai streaming webcam
 - **⏹ Stop Camera** - Stop streaming
 - **Real-time Detection** - Nama & confidence score di video
@@ -252,8 +258,6 @@ else:
   - `known_names`: Unique person names dalam dataset
   - `label_count`: Dict, count embeddings per person
   - `embedding_mean`, `embedding_std`: Statistics untuk preprocessing
-- Per-person distribution: Ariel (2), Otmar (3), Surya (14) = 19 total embeddings
-- **NOT mean per person** - stores ALL original embeddings untuk flexibility
 
 **Matching:**
 - Euclidean distance: sqrt(sum((a - b)^2))
