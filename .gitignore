@@ -43,6 +43,16 @@ build/
 screenshot_*.jpg
 screenshots/
 
+# Test & Debug Files (jangan push ke github)
+test.py
+check.py
+debug.py
+test_*.py
+check_*.py
+debug_*.py
+verify_*.py
+train_augmented.py
+
 # OS
 Thumbs.db
 .DS_Store

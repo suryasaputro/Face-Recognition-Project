@@ -5,19 +5,48 @@ FACE RECOGNITION WEB GUI - Flask Version
 Web-based GUI untuk Face Recognition yang bisa dibuka di browser.
 
 Cara menjalankan:
-$ python face_recognition_web.py
+$ python face_recognition_web.py 2>nul
+
+Atau gunakan:
+$ python run.py
 
 Kemudian buka: http://localhost:5000
 """
 
+import sys
+import os
+
+# Set UTF-8 encoding for Windows console
+if sys.platform == 'win32':
+    import io
+    import ctypes
+    
+    # Encode UTF-8
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
+    
+    # Suppress Windows error dialogs
+    ctypes.windll.kernel32.SetErrorMode(0x0001)
+
+# Environment variables for TensorFlow/MediaPipe silence
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
+os.environ['TF_CPP_MIN_VLOG_LEVEL'] = '3'
+os.environ['GRPC_VERBOSITY'] = 'none'
+os.environ['GLOG_minloglevel'] = '3'
+
+# Suppress warnings
+import warnings
+warnings.filterwarnings('ignore')
+
+# Import MediaPipe and TensorFlow
 from flask import Flask, render_template, jsonify, request, Response, send_from_directory
 from flask_cors import CORS
 import cv2
 import threading
 import queue
-import os
 import logging
-import sys
 from pathlib import Path
 import mediapipe as mp
 import numpy as np
@@ -26,10 +55,11 @@ from firebase_config import init_firebase, save_face_detection
 from datetime import datetime
 import base64
 import json
+import pickle
 
-# Suppress TensorFlow warnings
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-logging.getLogger('tensorflow').setLevel(logging.ERROR)
+# Suppress all Python-level warnings
+logging.getLogger('tensorflow').setLevel(logging.CRITICAL)
+logging.getLogger('mediapipe').setLevel(logging.CRITICAL)
 
 app = Flask(__name__)
 CORS(app)
@@ -46,16 +76,25 @@ log.setLevel(logging.ERROR)
 
 # Data
 dataset_path = Path(__file__).parent / 'dataset'
+model_path = Path(__file__).parent / 'models' / 'face_recognition_model.pkl'
 known_face_embeddings = []
 known_face_names = []
 cap = None
 is_running = False
 detection_lock = threading.Lock()  # Lock untuk current_detection
-recognition_queue = queue.Queue(maxsize=150)  # Thread-safe queue
+recognition_queue = queue.Queue(maxsize=300)  # Larger queue untuk realtime
 detection_history = []
 current_detection = {"name": "--", "confidence": 0.0, "timestamp": "--"}
 current_frame = None
 frame_lock = threading.Lock()
+
+
+def _json_safe_value(value):
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    return value
 
 # MediaPipe
 mp_face_mesh = mp.solutions.face_mesh
@@ -73,8 +112,39 @@ face_detection = mp_face_detection.FaceDetection(
     min_detection_confidence=0.5
 )
 
+# Haar Cascade for face detection (SAME as training)
+face_cascade = cv2.CascadeClassifier(
+    cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+)
+
 # Firebase
 firebase_initialized = False
+
+
+def extract_face_feature_hog(face_roi):
+    """Extract HOG feature dari face ROI (same as test_accuracy.py)"""
+    try:
+        original_size = face_roi.shape[:2]
+        face_roi = cv2.resize(face_roi, (128, 128))
+        gray = cv2.cvtColor(face_roi, cv2.COLOR_BGR2GRAY)
+        
+        # Gamma correction
+        gamma = 1.2
+        inv_gamma = 1.0 / gamma
+        table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
+        gray = cv2.LUT(gray, table)
+        
+        # CLAHE
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        gray = clahe.apply(gray)
+        
+        # HOG
+        hog = cv2.HOGDescriptor((128, 128), (16, 16), (8, 8), (16, 16), 9)
+        hog_features = hog.compute(gray).flatten()
+        
+        return hog_features.astype(np.float32)
+    except Exception as e:
+        return None
 
 
 def get_face_embedding(face_landmarks):
@@ -86,60 +156,52 @@ def get_face_embedding(face_landmarks):
 
 
 def load_dataset():
-    """Load dataset dari folder"""
+    """Load embeddings dari face_recognition_model.pkl (ALL original embeddings)"""
     global known_face_embeddings, known_face_names
-    
+
     known_face_embeddings = []
     known_face_names = []
     
-    if not dataset_path.exists():
-        return {"status": "error", "message": "Dataset folder not found"}
-    
-    person_count = 0
-    total_embeddings = 0
-    
-    for person_folder in dataset_path.iterdir():
-        if not person_folder.is_dir():
-            continue
-        
-        person_name = person_folder.name
-        photos = list(person_folder.glob('*.[jJ][pP]*'))
-        
-        if photos:
-            person_embedding_count = 0
-            for photo_path in photos:
-                try:
-                    image = cv2.imread(str(photo_path))
-                    if image is None:
-                        continue
-                    
-                    rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                    results = face_mesh.process(rgb_image)
-                    
-                    if results.multi_face_landmarks:
-                        for face_landmarks in results.multi_face_landmarks:
-                            embedding = get_face_embedding(face_landmarks.landmark)
-                            known_face_embeddings.append(embedding)
-                            known_face_names.append(person_name)
-                            person_embedding_count += 1
-                except Exception as e:
-                    continue
-            
-            if person_embedding_count > 0:
-                person_count += 1
-                total_embeddings += person_embedding_count
-    
-    known_face_embeddings = np.array(known_face_embeddings) if known_face_embeddings else np.array([])
-    
-    if person_count > 0:
-        return {
-            "status": "success",
-            "persons": person_count,
-            "embeddings": total_embeddings,
-            "message": f"Dataset loaded: {person_count} persons, {total_embeddings} embeddings"
-        }
+    if not model_path.exists():
+        return {"status": "error", "message": "Model file not found"}
+
+    print("[INFO] Loading embeddings from model file...")
+
+    try:
+        with open(model_path, 'rb') as f:
+            model = pickle.load(f)
+    except Exception as e:
+        return {"status": "error", "message": f"Error loading model: {e}"}
+
+    # Load ALL embeddings (bukan mean, langsung pakai semua)
+    if 'known_embeddings' in model and isinstance(model['known_embeddings'], list):
+        # New format: list of all embeddings
+        known_face_embeddings = model['known_embeddings']
+        known_face_names = model['known_labels']
     else:
-        return {"status": "error", "message": "No valid photos found in dataset"}
+        # Old format: dict of mean embeddings per person
+        for person_name in model.get('known_names', []):
+            embedding = model['known_embeddings'].get(person_name)
+            if embedding is not None:
+                known_face_embeddings.append(embedding)
+                known_face_names.append(person_name)
+
+    if not known_face_embeddings:
+        return {"status": "error", "message": "No embeddings found in model"}
+
+    known_face_embeddings = np.array(known_face_embeddings, dtype=np.float32)
+    known_face_names = np.array(known_face_names)
+
+    unique_persons = len(set(known_face_names))
+    total_embeddings = len(known_face_embeddings)
+    
+    print(f"[OK] Loaded {total_embeddings} embeddings for {unique_persons} persons from dataset")
+    return {
+        "status": "success",
+        "persons": unique_persons,
+        "embeddings": total_embeddings,
+        "message": f"Loaded {total_embeddings} embeddings for {unique_persons} persons from dataset"
+    }
 
 
 def recognition_thread():
@@ -147,6 +209,9 @@ def recognition_thread():
     global is_running, current_detection, detection_history, recognition_queue, detection_lock
     
     last_recognized_name = None
+    face_cascade = cv2.CascadeClassifier(
+        cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+    )
     
     while is_running:
         try:
@@ -157,73 +222,82 @@ def recognition_thread():
                 continue
             
             try:
-                # Resize untuk faster processing
-                face_roi_small = cv2.resize(face_roi, (192, 192))
-                rgb_face = cv2.cvtColor(face_roi_small, cv2.COLOR_BGR2RGB)
-                landmarks_result = face_mesh.process(rgb_face)
+                # Extract HOG feature (same as test_accuracy.py)
+                current_embedding = extract_face_feature_hog(face_roi)
                 
-                if landmarks_result.multi_face_landmarks:
-                    face_landmarks = landmarks_result.multi_face_landmarks[0]
-                    current_embedding = get_face_embedding(face_landmarks.landmark)
+                if current_embedding is not None and len(known_face_embeddings) > 0:
+                    # Calculate distances menggunakan norm (like test_recognition.py)
+                    distances = []
+                    for ref_embedding in known_face_embeddings:
+                        dist = np.linalg.norm(current_embedding - ref_embedding)
+                        distances.append(dist)
                     
-                    if len(known_face_embeddings) > 0:
-                        distances = euclidean_distances(
-                            [current_embedding],
-                            known_face_embeddings
-                        )[0]
-                        
-                        threshold = 45  # Lebih lenient untuk 7 foto
-                        min_distance = np.min(distances)
-                        min_index = np.argmin(distances)
-                        
-                        confidence = max(0, 1 - (min_distance / threshold))
-                        
-                        if min_distance < threshold and confidence > 0.4:  # 0.6 → 0.4
-                            person_name = known_face_names[min_index]
-                            
-                            # Update current detection SAFELY
-                            with detection_lock:
-                                current_detection["name"] = person_name
-                                current_detection["confidence"] = round(confidence, 2)
-                                current_detection["timestamp"] = datetime.now().strftime("%H:%M:%S")
-                            
-                            # Print ONLY jika orang berubah (tanpa log)
-                            last_recognized_name = person_name
-                            
-                            # Add to history ONLY jika person beda dari terakhir
-                            should_add_history = True
-                            if detection_history:
-                                last_entry = detection_history[-1]
-                                if last_entry["name"] == person_name:
-                                    should_add_history = False
-                            
-                            if should_add_history:
-                                history_msg = {
-                                    "timestamp": datetime.now().strftime("%H:%M:%S"),
-                                    "name": person_name,
-                                    "confidence": round(confidence, 2)
-                                }
-                                detection_history.append(history_msg)
-                                if len(detection_history) > 50:
-                                    detection_history.pop(0)
-                                
-                                # Save to Firebase
-                                if firebase_initialized:
-                                    save_face_detection(person_name, confidence)
-                        else:
-                            print(f"   ✗ No match (distance {min_distance:.2f} >= {threshold})")
+                    distances = np.array(distances)
+                    min_distance = np.min(distances)
+                    min_index = np.argmin(distances)
+                    
+                    # Threshold dari test_recognition.py (optimal untuk mean embeddings)
+                    threshold = 5.0
+                    
+                    # Tiered confidence based on distance
+                    if min_distance < 3.0:
+                        # Good match: 0.80-0.95
+                        confidence = round(0.80 + (1 - min_distance/3.0) * 0.15, 2)
+                    elif min_distance < 4.0:
+                        # Okay match: 0.65-0.80
+                        confidence = round(0.65 + (1 - (min_distance-3.0)/1.0) * 0.15, 2)
                     else:
-                        print(f"   ✗ No embeddings in dataset")
-                else:
-                    pass
+                        # Borderline match: 0.50-0.65
+                        confidence = round(0.50 + (1 - (min_distance-4.0)/1.0) * 0.15, 2)
                     
+                    # Recognition dengan threshold yang sama seperti test_recognition.py
+                    if min_distance < threshold:
+                        person_name = known_face_names[min_index]
+                        # Remove realtime trace logging
+                        
+                        # Update current detection SAFELY
+                        with detection_lock:
+                            current_detection["name"] = person_name
+                            current_detection["confidence"] = confidence
+                            current_detection["distance"] = round(min_distance, 2)
+                            current_detection["timestamp"] = datetime.now().strftime("%H:%M:%S")
+                        
+                        # Add to history ONLY jika person beda dari terakhir
+                        should_add_history = True
+                        if detection_history:
+                            last_entry = detection_history[-1]
+                            if last_entry["name"] == person_name:
+                                should_add_history = False
+                        
+                        if should_add_history:
+                            history_msg = {
+                                "timestamp": datetime.now().strftime("%H:%M:%S"),
+                                "name": person_name,
+                                "confidence": confidence,
+                                "distance": round(min_distance, 2)
+                            }
+                            detection_history.append(history_msg)
+                            # Print ke terminal saat ada deteksi baru
+                            print(f"[DETECTED] {history_msg['timestamp']} | Name: {person_name:10} | Confidence: {confidence:.2f} | Distance: {min_distance:.3f}", flush=True)
+                            if len(detection_history) > 50:
+                                detection_history.pop(0)
+                            
+                            # Save to Firebase
+                            if firebase_initialized:
+                                save_face_detection(person_name, confidence)
+                    else:
+                        # Remove realtime trace logging
+                        # No match - set to unknown
+                        with detection_lock:
+                            current_detection["name"] = "--"
+                            current_detection["confidence"] = 0.0
+                            current_detection["distance"] = round(min_distance, 2)
+                            current_detection["timestamp"] = datetime.now().strftime("%H:%M:%S")
+                
             except Exception as e:
-                print(f"⚠️ Recognition error: {e}")
-                import traceback
-                traceback.print_exc()
+                pass
         
         except Exception as e:
-            print(f"❌ Recognition thread error: {e}")
             import time
             time.sleep(0.1)
     
@@ -235,8 +309,8 @@ def video_thread():
     global is_running, current_detection, detection_history, current_frame, recognition_queue
     
     frame_count = 0
-    detection_frame_interval = 5
-    recognition_send_interval = 30  # ~1 detik per recognition (30fps / 30 = 1 detik)
+    detection_frame_interval = 5  # Detect face setiap 5 frame (sedikit lebih lambat)
+    recognition_send_interval = 10  # Send recognition setiap 10 frame (~333ms lebih santai)
     
     # Keep track of last detected faces for continuous drawing
     last_box = []
@@ -255,23 +329,24 @@ def video_thread():
             frame = cv2.flip(frame, 1)
             h, w, c = frame.shape
             
-            # FACE DETECTION - more frequent (every 5 frames)
+            # FACE DETECTION using Haar Cascade (SAME as training!) - more frequent (every 5 frames)
             if frame_count % detection_frame_interval == 0:
                 try:
-                    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    results = face_detection.process(rgb_frame)
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    faces = face_cascade.detectMultiScale(
+                        gray,
+                        scaleFactor=1.1,
+                        minNeighbors=5,
+                        minSize=(30, 30)
+                    )
                     
-                    if results.detections:
+                    if len(faces) > 0:
                         detected_boxes = []
                         
                         # Process ALL detected faces
-                        for detection in results.detections:
-                            bbox = detection.location_data.relative_bounding_box
-                            
-                            x_min = max(0, int(bbox.xmin * w))
-                            y_min = max(0, int(bbox.ymin * h))
-                            x_max = min(w, int((bbox.xmin + bbox.width) * w))
-                            y_max = min(h, int((bbox.ymin + bbox.height) * h))
+                        for (x, y, fw, fh) in faces:
+                            x_min, y_min = x, y
+                            x_max, y_max = x + fw, y + fh
                             
                             box_coords = (x_min, y_min, x_max, y_max)
                             detected_boxes.append(box_coords)
@@ -290,7 +365,7 @@ def video_thread():
                         last_box = []
                         
                 except Exception as e:
-                    print(f"⚠️ Face detection error: {e}")
+                    print(f"⚠️ Face detection error: {e}", flush=True)
             
             # Draw box and name on EVERY frame (smooth display)
             if last_box:
@@ -305,9 +380,10 @@ def video_thread():
                     color = (0, 255, 0)  # GREEN
                     cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), color, 3)
                     
-                    label = f"{person_name} ({confidence:.2f})"
-                    cv2.putText(frame, label, (x_min, y_min - 10), 
-                              cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+                    label = f"{person_name} ({confidence})"
+                    label_y = max(y_min - 15, 15)
+                    cv2.putText(frame, label, (x_min, label_y), 
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
             
             # Save current frame
             with frame_lock:
@@ -387,18 +463,27 @@ def api_start_camera():
     
     try:
         is_running = True
-        cap = cv2.VideoCapture(1)
+        
+        # Try multiple camera indices to find available camera
+        cap = None
+        for camera_idx in range(5):
+            test_cap = cv2.VideoCapture(camera_idx)
+            if test_cap.isOpened():
+                cap = test_cap
+                print(f"✓ Camera found at index: {camera_idx}")
+                break
+            test_cap.release()
         
         # Check if camera opened successfully
-        if not cap.isOpened():
+        if cap is None or not cap.isOpened():
             is_running = False
             return jsonify({
                 "status": "error", 
-                "message": "Failed to open camera - check if it's being used by another app"
+                "message": "Failed to open camera - check if it's being used by another app or plugged in"
             })
         
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
         cap.set(cv2.CAP_PROP_FPS, 30)
         
         firebase_initialized = init_firebase()
@@ -451,7 +536,7 @@ def api_stop_camera():
 def api_status():
     """Get current status"""
     with detection_lock:
-        current_det = current_detection.copy()
+        current_det = {k: _json_safe_value(v) for k, v in current_detection.items()}
     
     return jsonify({
         "camera_running": is_running,
@@ -466,7 +551,9 @@ def api_status():
 @app.route('/api/history', methods=['GET'])
 def api_history():
     """Get detection history"""
-    return jsonify({"history": detection_history})
+    # Sanitize numpy types before returning
+    safe_history = [{k: _json_safe_value(v) for k, v in item.items()} for item in detection_history]
+    return jsonify({"history": safe_history})
 
 
 @app.route('/api/debug', methods=['GET'])
@@ -481,6 +568,14 @@ def api_debug():
 
 
 if __name__ == '__main__':
-    load_dataset()
-    print('Localhost: http://localhost:5000 (Flask is about to start)')
-    app.run(debug=False, host='localhost', port=5000, use_reloader=False)
+    result = load_dataset()
+    sys.stdout.flush()
+    
+    if result.get("status") != "success":
+        print(f"[ERROR] {result.get('message')}")
+    
+    
+    print("http://localhost:5000")
+    sys.stdout.flush()
+    
+    app.run(debug=False, host='0.0.0.0', port=5000, use_reloader=False)

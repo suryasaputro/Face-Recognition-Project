@@ -106,9 +106,9 @@
                 return;
             }
             
-            // Set canvas size
-            canvas.width = 640;
-            canvas.height = 480;
+            // Set canvas size to Full HD (1920x1080)
+            canvas.width = 1920;
+            canvas.height = 1080;
             canvas.style.display = 'block'; // Make sure visible
             
             console.log('✓ Canvas initialized:', canvas.width, 'x', canvas.height);
@@ -294,10 +294,32 @@
                 const response = await fetch(`${API_BASE}/status`);
                 const data = await response.json();
                 
-                console.log('📊 Status update:', data.current_detection);
-                
-                if (data.current_detection) {
-                    console.log(`   Setting name to: ${data.current_detection.name}`);
+                // Handle multiple detections (new multi-face API)
+                if (data.current_detections && Array.isArray(data.current_detections)) {
+                    console.log('📊 Multi-face detections:', data.current_detections);
+                    
+                    if (data.current_detections.length > 0) {
+                        // Show first detection in main display
+                        const firstDetection = data.current_detections[0];
+                        elements.detectionName.textContent = firstDetection.name || '--';
+                        elements.detectionConf.textContent = (firstDetection.confidence || 0).toFixed(2);
+                        elements.detectionTime.textContent = firstDetection.timestamp || '--:--:--';
+                        
+                        // Show all detections if multiple
+                        if (data.current_detections.length > 1) {
+                            console.log(`✓ Detected ${data.current_detections.length} faces!`);
+                            console.log('Faces:', data.current_detections.map(d => `${d.name} (${d.confidence.toFixed(2)})`).join(', '));
+                        }
+                    } else {
+                        // No detections
+                        elements.detectionName.textContent = '--';
+                        elements.detectionConf.textContent = '0.00';
+                        elements.detectionTime.textContent = '--:--:--';
+                    }
+                } 
+                // Fallback for old single-detection API (backward compatibility)
+                else if (data.current_detection) {
+                    console.log('📊 Legacy single detection:', data.current_detection);
                     elements.detectionName.textContent = data.current_detection.name || '--';
                     elements.detectionConf.textContent = (data.current_detection.confidence || 0).toFixed(2);
                     elements.detectionTime.textContent = data.current_detection.timestamp || '--:--:--';
