@@ -13,7 +13,7 @@
 
         <header class="hero glass-card">
             <h1>Face Recognition System</h1>
-            <p class="subtitle">Deteksi dan pengenalan wajah realtime berbasis MediaPipe.</p>
+            <p class="subtitle">Deteksi dan pengenalan wajah realtime berbasis Haar Cascade + HOG.</p>
             <div class="controls">
                 <button class="btn-primary" id="loadDatasetBtn">Load Dataset</button>
                 <button class="btn-primary" id="startBtn">▶ Start Camera</button>
@@ -52,6 +52,17 @@
                     <div class="detection-time" id="detectionTime">--:--:--</div>
                 </div>
                 <div class="glass-card status-card">
+                    <div class="card-header">
+                        <div class="status-title">Attendance Checklist</div>
+                        <div class="card-actions">
+                            <button class="btn-ghost btn-sm hidden" id="resetAttendanceBtn">Reset</button>
+                        </div>
+                    </div>
+                    <div id="attendanceChecklist" style="margin-top: 10px; max-height: 250px; overflow-y: auto;">
+                        <div style="color: #999; font-size: 12px;">Load dataset first</div>
+                    </div>
+                </div>
+                <div class="glass-card status-card">
                     <div class="status-title">Dataset Summary</div>
                     <div class="status-row">
                         <span>Persons</span>
@@ -63,7 +74,13 @@
                     </div>
                 </div>
                 <div class="glass-card history-card">
-                    <div class="history-title">Detection History</div>
+                    <div class="card-header">
+                        <div class="history-title">Detection History</div>
+                        <div class="card-actions">
+                            <button class="btn-outline" id="exportHistoryBtn">Export CSV</button>
+                            <button class="btn-outline btn-outline-danger" id="resetHistoryBtn">Reset</button>
+                        </div>
+                    </div>
                     <div class="history" id="history"></div>
                 </div>
             </div>
@@ -72,6 +89,39 @@
 
     <script>
         const API_BASE = 'http://localhost:5000/api';
+        const STABILITY_WINDOW = 30 * 1000;
+
+        const pad = (value) => String(value).padStart(2, '0');
+
+        function normalizeTimestamp(datePart, timePart) {
+            if (!timePart) {
+                return null;
+            }
+
+            const trimmedTime = timePart.trim();
+            let candidate = trimmedTime;
+
+            if (!/\d{4}-\d{2}-\d{2}T/.test(trimmedTime)) {
+                const now = new Date();
+                const isoDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+                candidate = `${isoDate}T${trimmedTime}`;
+            }
+
+            if (datePart && /\d{4}-\d{2}-\d{2}/.test(datePart)) {
+                candidate = `${datePart}T${trimmedTime}`;
+            }
+
+            const parsed = new Date(candidate);
+            return Number.isNaN(parsed.getTime()) ? null : parsed;
+        }
+
+        function entryIsStable(timeStr, dateStr, reference = Date.now()) {
+            const parsed = normalizeTimestamp(dateStr, timeStr);
+            if (!parsed) {
+                return false;
+            }
+            return reference - parsed.getTime() >= STABILITY_WINDOW;
+        }
         
         const elements = {
             loadDatasetBtn: document.getElementById('loadDatasetBtn'),
@@ -88,7 +138,10 @@
             detectionTime: document.getElementById('detectionTime'),
             history: document.getElementById('history'),
             videoCanvas: document.getElementById('videoCanvas'),
-            placeholder: document.getElementById('placeholder')
+            placeholder: document.getElementById('placeholder'),
+            resetAttendanceBtn: document.getElementById('resetAttendanceBtn'),
+            exportHistoryBtn: document.getElementById('exportHistoryBtn'),
+            resetHistoryBtn: document.getElementById('resetHistoryBtn')
         };
         
         let frameInterval = null;
@@ -207,6 +260,18 @@
                     elements.datasetStatus.textContent = `Loaded (${data.persons} persons)`;
                     elements.personsCount.textContent = data.persons;
                     elements.embeddingsCount.textContent = data.embeddings;
+                    
+                    // Buat checklist dari dataset names
+                    if (data.names && data.names.length > 0) {
+                        const checklistHTML = data.names.map(name => `
+                            <div style="padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; gap: 10px;">
+                                <input type="checkbox" id="check_${name}" disabled style="cursor: pointer; width: 20px; height: 20px;">
+                                <label for="check_${name}" style="cursor: pointer; flex: 1; margin: 0;">${name}</label>
+                                <span id="time_${name}" style="font-size: 11px; color: #aaa;">--:--:--</span>
+                            </div>
+                        `).join('');
+                        document.getElementById('attendanceChecklist').innerHTML = checklistHTML;
+                    }
                 } else {
                     showMessage(`❌ ${data.message}`, 'error');
                     elements.datasetStatus.textContent = 'Error';
@@ -290,6 +355,7 @@
         }
         
         async function updateStatus() {
+            const now = Date.now();
             try {
                 const response = await fetch(`${API_BASE}/status`);
                 const data = await response.json();
@@ -330,18 +396,102 @@
                 const historyData = await historyResponse.json();
                 
                 if (historyData.history && historyData.history.length > 0) {
-                    elements.history.innerHTML = historyData.history
-                        .slice()
-                        .reverse()
-                        .map(item => `
-                            <div class="history-item">
-                                <div class="history-time">${item.timestamp}</div>
-                                <div class="history-content">${item.name} (${item.confidence.toFixed(2)})</div>
-                            </div>
-                        `).join('');
+                    const filteredHistory = historyData.history.filter(item => {
+                        const entryTime = normalizeTimestamp(item.date, item.timestamp);
+                        return !entryTime || now - entryTime.getTime() >= STABILITY_WINDOW;
+                    });
+
+                    if (filteredHistory.length > 0) {
+                        elements.history.innerHTML = filteredHistory
+                            .slice()
+                            .reverse()
+                            .map(item => `
+                                <div class="history-item">
+                                    <div class="history-time">${item.date} ${item.timestamp}</div>
+                                    <div class="history-content">${item.name} (${item.confidence.toFixed(2)})</div>
+                                </div>
+                            `).join('');
+                    }
+                }
+                
+                // Update attendance checklist
+                try {
+                    const attendanceResponse = await fetch(`${API_BASE}/attendance`);
+                    const attendanceData = await attendanceResponse.json();
+                    
+                    if (attendanceData.checklist) {
+                        Object.entries(attendanceData.checklist).forEach(([name, data]) => {
+                            const checkbox = document.getElementById(`check_${name}`);
+                            const timeSpan = document.getElementById(`time_${name}`);
+                            const stable = data.checked && entryIsStable(data.timestamp, data.date ?? attendanceData.date, now);
+                            
+                            if (checkbox) {
+                                checkbox.checked = stable;
+                            }
+
+                            if (timeSpan) {
+                                timeSpan.textContent = stable ? data.timestamp : '--:--:--';
+                            }
+                        });
+                    }
+                } catch (error) {
+                    console.error('Failed to update attendance checklist:', error);
                 }
             } catch (error) {
                 console.error('Failed to update status:', error);
+            }
+        }
+        
+        // Attendance functions
+        async function resetAttendance() {
+            if (confirm('Reset semua data absensi? (tidak bisa di-undo)')) {
+                try {
+                    const response = await fetch(`${API_BASE}/attendance/reset`, { method: 'POST' });
+                    const data = await response.json();
+                    
+                    if (data.status === 'success') {
+                        showMessage('✅ Attendance reset successfully', 'success');
+                        // Clear all checkboxes
+                        document.querySelectorAll('[id^="check_"]').forEach(cb => cb.checked = false);
+                        document.querySelectorAll('[id^="time_"]').forEach(t => t.textContent = '--:--:--');
+                    }
+                } catch (error) {
+                    showMessage('❌ Failed to reset attendance', 'error');
+                }
+            }
+        }
+
+        async function exportHistory() {
+            try {
+                const response = await fetch(`${API_BASE}/history/export`);
+                const blob = await response.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `detection_history_${new Date().toISOString().split('T')[0]}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                window.URL.revokeObjectURL(url);
+                document.body.removeChild(a);
+                showMessage('✅ Detection history exported', 'success');
+            } catch (error) {
+                showMessage('❌ Failed to export history', 'error');
+                console.error(error);
+            }
+        }
+
+        async function resetHistory() {
+            if (confirm('Reset detection history?')) {
+                try {
+                    const response = await fetch(`${API_BASE}/history/reset`, { method: 'POST' });
+                    const data = await response.json();
+                    if (data.status === 'success') {
+                        showMessage('✅ Detection history cleared', 'success');
+                        document.getElementById('history').innerHTML = '';
+                    }
+                } catch (error) {
+                    showMessage('❌ Failed to reset history', 'error');
+                }
             }
         }
         
@@ -349,6 +499,21 @@
         elements.loadDatasetBtn.addEventListener('click', loadDataset);
         elements.startBtn.addEventListener('click', startCamera);
         elements.stopBtn.addEventListener('click', stopCamera);
+        elements.exportHistoryBtn.addEventListener('click', exportHistory);
+        elements.resetHistoryBtn.addEventListener('click', resetHistory);
+        elements.resetAttendanceBtn.addEventListener('click', resetAttendance);
+
+        // Show reset button when camera starts
+        elements.startBtn.addEventListener('click', () => {
+            setTimeout(() => {
+                elements.resetAttendanceBtn.classList.remove('hidden');
+            }, 1000);
+        });
+
+        // Hide reset button when camera stops
+        elements.stopBtn.addEventListener('click', () => {
+            elements.resetAttendanceBtn.classList.add('hidden');
+        });
         
         // Initial load
         updateStatus();

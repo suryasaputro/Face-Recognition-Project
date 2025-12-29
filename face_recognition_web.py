@@ -41,7 +41,7 @@ import warnings
 warnings.filterwarnings('ignore')
 
 # Import MediaPipe and TensorFlow
-from flask import Flask, render_template, jsonify, request, Response, send_from_directory
+from flask import Flask, render_template, jsonify, request, Response, send_from_directory, make_response
 from flask_cors import CORS
 import cv2
 import threading
@@ -119,6 +119,36 @@ face_cascade = cv2.CascadeClassifier(
 
 # Firebase
 firebase_initialized = False
+
+# Camera adjustment parameters (global)
+camera_brightness = 0  # -100 to 100
+camera_contrast = 0    # -50 to 50
+
+# Attendance system
+attendance_records = {}  # {name: {"timestamp": "HH:MM:SS", "duration": 30}}
+person_detection_time = {}  # {name: start_time_in_seconds}
+attendance_threshold = 30  # seconds - auto-mark attendance kalau detected > 30 detik
+current_detected_person = None  # Track current person being detected
+firebase_saved_persons = set()  # Track persons already saved to Firebase
+
+
+def apply_brightness_contrast(frame, brightness=0, contrast=0):
+    """Apply brightness and contrast adjustment to frame"""
+    try:
+        # Apply brightness (-100 to 100)
+        if brightness != 0:
+            frame = cv2.convertScaleAbs(frame, alpha=1.0, beta=brightness * 0.8)
+        
+        # Apply contrast (-50 to 50)
+        if contrast != 0:
+            # contrast: -50 to 50 -> alpha: 0.5 to 1.5
+            alpha = 1.0 + (contrast / 50.0) * 0.5
+            frame = cv2.convertScaleAbs(frame, alpha=alpha, beta=0)
+        
+        return frame
+    except Exception as e:
+        print(f"⚠️ Brightness/contrast adjustment error: {e}", flush=True)
+        return frame
 
 
 def extract_face_feature_hog(face_roi):
@@ -262,29 +292,55 @@ def recognition_thread():
                             current_detection["distance"] = round(min_distance, 2)
                             current_detection["timestamp"] = datetime.now().strftime("%H:%M:%S")
                         
-                        # Add to history ONLY jika person beda dari terakhir
-                        should_add_history = True
-                        if detection_history:
-                            last_entry = detection_history[-1]
-                            if last_entry["name"] == person_name:
-                                should_add_history = False
+                        # ATTENDANCE TRACKING: Track detection time
+                        global current_detected_person, person_detection_time, attendance_records, attendance_threshold
+                        current_time = datetime.now()
                         
-                        if should_add_history:
-                            history_msg = {
-                                "timestamp": datetime.now().strftime("%H:%M:%S"),
-                                "name": person_name,
-                                "confidence": confidence,
-                                "distance": round(min_distance, 2)
-                            }
-                            detection_history.append(history_msg)
-                            # Print ke terminal saat ada deteksi baru
-                            print(f"[DETECTED] {history_msg['timestamp']} | Name: {person_name:10} | Confidence: {confidence:.2f} | Distance: {min_distance:.3f}", flush=True)
-                            if len(detection_history) > 50:
-                                detection_history.pop(0)
+                        # Jika person berubah, reset timer
+                        if current_detected_person != person_name:
+                            current_detected_person = person_name
+                            person_detection_time[person_name] = current_time.timestamp()
+                            print(f"[ATTENDANCE] Detecting: {person_name} (timer started)", flush=True)
+                        else:
+                            # Same person detected, check if > threshold
+                            if person_name in person_detection_time:
+                                detection_duration = current_time.timestamp() - person_detection_time[person_name]
+                                
+                                # Auto-mark attendance jika > 30 detik dan belum tercatat hari ini
+                                if detection_duration >= attendance_threshold:
+                                    if person_name not in attendance_records:
+                                        attendance_records[person_name] = {
+                                            "timestamp": current_time.strftime("%H:%M:%S"),
+                                            "duration": int(detection_duration),
+                                            "date": current_time.strftime("%Y-%m-%d")
+                                        }
+                                        print(f"[ATTENDANCE] ✓ AUTO-MARKED: {person_name} at {attendance_records[person_name]['timestamp']}", flush=True)
+                                        person_detection_time.pop(person_name, None)  # Reset timer
+                        
+                                if person_name not in attendance_records:
+                                    attendance_records[person_name] = {
+                                        "timestamp": current_time.strftime("%H:%M:%S"),
+                                        "duration": int(detection_duration),
+                                        "date": current_time.strftime("%Y-%m-%d")
+                                    }
+                                    print(f"[ATTENDANCE] ✓ AUTO-MARKED: {person_name} at {attendance_records[person_name]['timestamp']}", flush=True)
+                                    person_detection_time.pop(person_name, None)  # Reset timer
+                                    history_msg = {
+                                        "timestamp": current_time.strftime("%H:%M:%S"),
+                                        "date": current_time.strftime("%Y-%m-%d"),
+                                        "name": person_name,
+                                        "confidence": confidence,
+                                        "distance": round(min_distance, 2)
+                                    }
+                                    detection_history.append(history_msg)
+                                    print(f"[HISTORY] {history_msg['date']} {history_msg['timestamp']} | {person_name} | {confidence:.2f}", flush=True)
+                                    if len(detection_history) > 50:
+                                        detection_history.pop(0)
                             
-                            # Save to Firebase
-                            if firebase_initialized:
-                                save_face_detection(person_name, confidence)
+                                    # Save to Firebase HANYA SEKALI per orang
+                                    if firebase_initialized and person_name not in firebase_saved_persons:
+                                        save_face_detection(person_name, confidence)
+                                        firebase_saved_persons.add(person_name)
                     else:
                         # Remove realtime trace logging
                         # No match - set to unknown
@@ -327,6 +383,10 @@ def video_thread():
             ret, frame = cap.read()
             if not ret:
                 break
+            
+            # Apply brightness/contrast adjustment (global parameters)
+            global camera_brightness, camera_contrast
+            frame = apply_brightness_contrast(frame, camera_brightness, camera_contrast)
             
             frame = cv2.flip(frame, 1)
             h, w, c = frame.shape
@@ -478,6 +538,9 @@ def test_frame():
 def api_load_dataset():
     """Load dataset"""
     result = load_dataset()
+    # Tambahkan list nama untuk attendance checklist
+    unique_names = list(dict.fromkeys(known_face_names)) if len(known_face_names) > 0 else []
+    result["names"] = unique_names
     return jsonify(result)
 
 
@@ -563,6 +626,30 @@ def api_stop_camera():
     return jsonify({"status": "success", "message": "Camera stopped"})
 
 
+@app.route('/api/camera/brightness', methods=['POST'])
+def api_set_brightness():
+    """Set camera brightness"""
+    global camera_brightness
+    try:
+        data = request.get_json()
+        camera_brightness = int(data.get('brightness', 0))
+        return jsonify({"status": "success", "brightness": camera_brightness})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+
+
+@app.route('/api/camera/contrast', methods=['POST'])
+def api_set_contrast():
+    """Set camera contrast"""
+    global camera_contrast
+    try:
+        data = request.get_json()
+        camera_contrast = int(data.get('contrast', 0))
+        return jsonify({"status": "success", "contrast": camera_contrast})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+
+
 @app.route('/api/status', methods=['GET'])
 def api_status():
     """Get current status"""
@@ -596,6 +683,78 @@ def api_debug():
         "queue_size": recognition_queue.qsize(),
         "is_running": is_running
     })
+
+
+@app.route('/api/attendance', methods=['GET'])
+def api_get_attendance():
+    """Get current attendance checklist (dari dataset names)"""
+    global attendance_records, known_face_names
+    
+    # Buat checklist dari semua nama di dataset
+    checklist = {}
+    for name in known_face_names:
+        checklist[name] = {
+            "name": name,
+            "checked": name in attendance_records,
+            "timestamp": attendance_records.get(name, {}).get('timestamp', '--')
+        }
+    
+    return jsonify({
+        "status": "success",
+        "checklist": checklist,
+        "count": len(attendance_records)
+    })
+
+
+@app.route('/api/attendance/reset', methods=['POST'])
+def api_reset_attendance():
+    """Reset attendance records"""
+    global attendance_records, current_detected_person, person_detection_time, current_detection, firebase_saved_persons
+    attendance_records = {}
+    current_detected_person = None
+    person_detection_time = {}
+    firebase_saved_persons.clear()
+    current_detection = {"name": "--", "confidence": 0.0, "timestamp": "--"}
+    print("[ATTENDANCE] 🔄 Reset attendance records and detection timer", flush=True)
+    return jsonify({
+        "status": "success",
+        "message": "Attendance records reset"
+    })
+
+
+@app.route('/api/history/export', methods=['GET'])
+def api_export_history():
+    """Export detection history as CSV"""
+    import csv
+    from io import StringIO
+
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow(['No', 'Name', 'Date', 'Time', 'Confidence', 'Distance'])
+
+    for idx, entry in enumerate(detection_history, 1):
+        writer.writerow([
+            idx,
+            entry.get('name', '--'),
+            entry.get('date', '--'),
+            entry.get('timestamp', '--'),
+            entry.get('confidence', 0.0),
+            entry.get('distance', 0.0)
+        ])
+
+    response = make_response(output.getvalue())
+    response.headers['Content-Disposition'] = f'attachment; filename=detection_history_{datetime.now().strftime("%Y%m%d")}.csv'
+    response.headers['Content-Type'] = 'text/csv'
+    return response
+
+
+@app.route('/api/history/reset', methods=['POST'])
+def api_reset_history():
+    """Reset detection history"""
+    global detection_history
+    detection_history = []
+    print("[HISTORY] 🔄 Reset detection history", flush=True)
+    return jsonify({"status": "success", "message": "Detection history reset"})
 
 
 if __name__ == '__main__':

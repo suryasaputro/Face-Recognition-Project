@@ -106,6 +106,74 @@ body {
     gap: 6px;
 }
 
+.card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.card-actions button {
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 8px 20px;
+    transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+    border: none;
+}
+
+.btn-ghost {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    box-shadow: 0 12px 25px rgba(15, 23, 42, 0.15);
+    border: none;
+    backdrop-filter: blur(12px);
+}
+
+.btn-ghost:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.24);
+    transform: translateY(-1px);
+}
+
+
+.btn-outline {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-primary);
+    box-shadow: 0 12px 25px rgba(15, 23, 42, 0.12);
+}
+
+.btn-outline:hover:not(:disabled) {
+    background: rgba(99, 102, 241, 0.1);
+    box-shadow: 0 18px 30px rgba(15, 23, 42, 0.16);
+    transform: translateY(-1px);
+}
+
+.btn-outline.btn-outline-danger {
+    color: #dc2626;
+}
+
+.btn-outline.btn-outline-danger:hover:not(:disabled) {
+    background: rgba(248, 113, 113, 0.16);
+}
+
+.btn-sm {
+    padding: 6px 16px;
+    font-size: 0.78rem;
+}
+
+.hidden {
+    display: none !important;
+}
+
 .btn-primary {
     background: linear-gradient(135deg, var(--accent), var(--accent-strong));
     color: white;
