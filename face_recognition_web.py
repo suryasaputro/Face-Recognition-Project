@@ -309,11 +309,13 @@ def video_thread():
     global is_running, current_detection, detection_history, current_frame, recognition_queue
     
     frame_count = 0
-    detection_frame_interval = 5  # Detect face setiap 5 frame (sedikit lebih lambat)
-    recognition_send_interval = 10  # Send recognition setiap 10 frame (~333ms lebih santai)
+    detection_frame_interval = 10  # Detect face setiap 10 frame (~333ms @ 30 FPS, lebih stable)
+    recognition_send_interval = 20  # Send recognition setiap 20 frame (~667ms)
     
     # Keep track of last detected faces for continuous drawing
     last_box = []
+    last_box_time = 0  # Timestamp untuk clear stale boxes
+    box_timeout = 30  # Keep boxes selama 30 frame (~1 detik) untuk smooth display
     last_person = "Unknown"
     last_confidence = 0.0
     
@@ -333,20 +335,44 @@ def video_thread():
             if frame_count % detection_frame_interval == 0:
                 try:
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    
+                    # Apply CLAHE untuk improve contrast (better detection di berbagai lighting)
+                    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                    gray = clahe.apply(gray)
+                    
                     faces = face_cascade.detectMultiScale(
                         gray,
                         scaleFactor=1.1,
-                        minNeighbors=5,
+                        minNeighbors=6,  # Lebih strict (5->6) untuk reduce flicker
                         minSize=(30, 30)
                     )
                     
                     if len(faces) > 0:
+                        # Simple duplicate removal: keep larger boxes
+                        faces_list = []
+                        for (x, y, w, h) in faces:
+                            # Check if this box overlaps with any already kept box
+                            is_duplicate = False
+                            for (kx, ky, kw, kh) in faces_list:
+                                # Calculate intersection area
+                                x_intersect = max(0, min(x+w, kx+kw) - max(x, kx))
+                                y_intersect = max(0, min(y+h, ky+kh) - max(y, ky))
+                                intersect_area = x_intersect * y_intersect
+                                
+                                # If overlap > 30%, consider it duplicate
+                                if intersect_area > (w*h) * 0.3:
+                                    is_duplicate = True
+                                    break
+                            
+                            if not is_duplicate:
+                                faces_list.append((x, y, w, h))
+                        
                         detected_boxes = []
                         
-                        # Process ALL detected faces
-                        for (x, y, fw, fh) in faces:
+                        # Process detected faces
+                        for (x, y, w, h) in faces_list:
                             x_min, y_min = x, y
-                            x_max, y_max = x + fw, y + fh
+                            x_max, y_max = x + w, y + h
                             
                             box_coords = (x_min, y_min, x_max, y_max)
                             detected_boxes.append(box_coords)
@@ -361,11 +387,16 @@ def video_thread():
                                         pass
                         
                         last_box = detected_boxes
+                        last_box_time = frame_count  # Update timestamp
                     else:
                         last_box = []
                         
                 except Exception as e:
                     print(f"⚠️ Face detection error: {e}", flush=True)
+            
+            # Clear stale boxes (jangan keep ghost boxes lebih dari 15 frame)
+            if last_box and (frame_count - last_box_time) > box_timeout:
+                last_box = []
             
             # Draw box and name on EVERY frame (smooth display)
             if last_box:
