@@ -60,8 +60,7 @@ pip install -r requirements.txt
 
 **Key Dependencies:**
 - `flask` - Web framework
-- `opencv-python` - Face detection & video processing (Haar Cascade)
-- `scikit-image` - HOG feature extraction
+- `opencv-python` - Face detection (Haar Cascade) & HOG feature extraction (cv2.HOGDescriptor)
 - `firebase-admin` - Firebase SDK
 - `numpy`, `scikit-learn` - Data processing
 
@@ -82,9 +81,9 @@ pip install -r requirements.txt
 **Struktur:**
 ```
 dataset/
-├── Adam/
-│   ├── photo1.jpg ... photo15.jpg  (min 5-15 foto)
 ├── Ariel/
+│   ├── photo1.jpg ... photo15.jpg  (min 5-15 foto)
+├── Otmar/
 │   ├── photo1.jpg ... photo15.jpg
 └── Surya/
     ├── photo1.jpg ... photo15.jpg
@@ -213,7 +212,6 @@ else:
 - Poor lighting
 - Face angle > 45° dari depan
 - Increase detection_frame_interval untuk cepat proses
-- (Haar Cascade lebih sensitif terhadap pose daripada MediaPipe)
 
 ### ❌ Low accuracy
 - Add more photos (minimum 10-15 per person untuk training)
@@ -245,10 +243,11 @@ else:
 - Output: Bounding box coordinates
 
 **Feature Extraction:**
-- HOG (Histogram of Oriented Gradients)
+- HOG (Histogram of Oriented Gradients) via `cv2.HOGDescriptor`
 - Input: 128×128 grayscale face ROI
 - Output: 2025-dimensional embedding vector
-- Preprocessing: Gamma correction (γ=1.2) + CLAHE (clipLimit=2.0)
+- HOG Parameters: block_size=(16,16), cell_size=(8,8), nbins=9
+- Preprocessing: CLAHE (clipLimit=2.0, tileGridSize=(8,8))
 
 **Embedding Storage:**
 - Format: Pickle file (`models/face_recognition_model.pkl`)
@@ -302,7 +301,7 @@ python train_face_recognition.py
 **Fungsi:**
 - Train HOG embeddings dari folder `dataset/` (subdirectory per orang)
 - Stores list of original embeddings (NOT mean per person)
-- Preprocessing: Gamma correction (γ=1.2) + CLAHE (clipLimit=2.0)
+- Preprocessing: CLAHE (clipLimit=2.0, tileGridSize=(8,8)) + cv2.HOGDescriptor
 - Saves trained model ke `models/face_recognition_model.pkl`
 
 **Model Output Format (pickle dict):**
@@ -312,7 +311,7 @@ python train_face_recognition.py
 - `label_count`: dict, jumlah embedding per orang
 - `embedding_mean`, `embedding_std`: statistics untuk preprocessing
 
-**Dataset Structure:**
+**Dataset Structure (Matching implementation):**
 ```
 dataset/
 ├── Ariel/
