@@ -145,6 +145,11 @@
         };
         
         let frameInterval = null;
+        let statusInterval = null;
+        let statusAbortController = null;
+        let lastUpdateTime = 0;
+        let updateInProgress = false;
+        let suspendPolling = false;  // Suspend polling saat reset
         
         function startFramePolling() {
             const canvas = elements.videoCanvas;
@@ -344,21 +349,52 @@
             }
         }
         
-        let statusInterval;
-        
         function startStatusUpdate() {
-            statusInterval = setInterval(updateStatus, 200);  // 200ms untuk lebih responsive
+            suspendPolling = false;
+            // Polling interval: 500ms (increased dari 200ms untuk prevent lag saat reset)
+            statusInterval = setInterval(() => {
+                if (!suspendPolling) {
+                    updateStatus();
+                }
+            }, 500);
         }
         
         function stopStatusUpdate() {
             clearInterval(statusInterval);
+            suspendPolling = false;
         }
         
         async function updateStatus() {
+            // Prevent concurrent updates - aggressive debouncing
+            if (updateInProgress || suspendPolling) {
+                return;
+            }
+            
+            // Prevent too-frequent calls (minimum 100ms between updates)
             const now = Date.now();
+            if (now - lastUpdateTime < 100) {
+                return;
+            }
+            lastUpdateTime = now;
+            
+            // Cancel previous request if still pending
+            if (statusAbortController) {
+                statusAbortController.abort();
+            }
+            statusAbortController = new AbortController();
+            updateInProgress = true;
+            
             try {
-                const response = await fetch(`${API_BASE}/status`);
-                const data = await response.json();
+                // Fetch semua data in parallel, not sequential
+                const [statusResponse, historyResponse, attendanceResponse] = await Promise.all([
+                    fetch(`${API_BASE}/status`, { signal: statusAbortController.signal }),
+                    fetch(`${API_BASE}/history`, { signal: statusAbortController.signal }),
+                    fetch(`${API_BASE}/attendance`, { signal: statusAbortController.signal })
+                ]);
+                
+                const data = await statusResponse.json();
+                const historyData = await historyResponse.json();
+                const attendanceData = await attendanceResponse.json();
                 
                 // Handle multiple detections (new multi-face API)
                 if (data.current_detections && Array.isArray(data.current_detections)) {
@@ -392,53 +428,49 @@
                 }
                 
                 // Update history
-                const historyResponse = await fetch(`${API_BASE}/history`);
-                const historyData = await historyResponse.json();
+                console.log('📜 Raw history data:', historyData.history);
                 
+                // Backend sudah filter 30 detik, jadi frontend langsung display tanpa filter ulang
                 if (historyData.history && historyData.history.length > 0) {
-                    const filteredHistory = historyData.history.filter(item => {
-                        const entryTime = normalizeTimestamp(item.date, item.timestamp);
-                        return !entryTime || now - entryTime.getTime() >= STABILITY_WINDOW;
-                    });
-
-                    if (filteredHistory.length > 0) {
-                        elements.history.innerHTML = filteredHistory
-                            .slice()
-                            .reverse()
-                            .map(item => `
-                                <div class="history-item">
-                                    <div class="history-time">${item.date} ${item.timestamp}</div>
-                                    <div class="history-content">${item.name} (${item.confidence.toFixed(2)})</div>
-                                </div>
-                            `).join('');
-                    }
+                    console.log(`📊 Displaying ${historyData.history.length} history entries`);
+                    
+                    elements.history.innerHTML = historyData.history
+                        .slice()
+                        .reverse()
+                        .map(item => `
+                            <div class="history-item">
+                                <div class="history-time">${item.date} ${item.timestamp}</div>
+                                <div class="history-content">${item.name} (${item.confidence.toFixed(2)})</div>
+                            </div>
+                        `).join('');
+                } else {
+                    console.log('📜 No history data available yet (waiting for 30s stable detection)');
+                    elements.history.innerHTML = '';
                 }
                 
                 // Update attendance checklist
-                try {
-                    const attendanceResponse = await fetch(`${API_BASE}/attendance`);
-                    const attendanceData = await attendanceResponse.json();
-                    
-                    if (attendanceData.checklist) {
-                        Object.entries(attendanceData.checklist).forEach(([name, data]) => {
-                            const checkbox = document.getElementById(`check_${name}`);
-                            const timeSpan = document.getElementById(`time_${name}`);
-                            const stable = data.checked && entryIsStable(data.timestamp, data.date ?? attendanceData.date, now);
-                            
-                            if (checkbox) {
-                                checkbox.checked = stable;
-                            }
+                console.log('✅ Attendance checklist:', attendanceData.checklist, `(${attendanceData.count} checked)`);
+                
+                if (attendanceData.checklist) {
+                    Object.entries(attendanceData.checklist).forEach(([name, data]) => {
+                        const checkbox = document.getElementById(`check_${name}`);
+                        const timeSpan = document.getElementById(`time_${name}`);
+                        
+                        if (checkbox) {
+                            checkbox.checked = data.checked;
+                        }
 
-                            if (timeSpan) {
-                                timeSpan.textContent = stable ? data.timestamp : '--:--:--';
-                            }
-                        });
-                    }
-                } catch (error) {
-                    console.error('Failed to update attendance checklist:', error);
+                        if (timeSpan) {
+                            timeSpan.textContent = data.checked ? data.timestamp : '--:--:--';
+                        }
+                    });
                 }
             } catch (error) {
-                console.error('Failed to update status:', error);
+                if (error.name !== 'AbortError') {
+                    console.error('Failed to update status:', error);
+                }
+            } finally {
+                updateInProgress = false;
             }
         }
         
@@ -446,6 +478,9 @@
         async function resetAttendance() {
             if (confirm('Reset semua data absensi? (tidak bisa di-undo)')) {
                 try {
+                    // Suspend polling during reset untuk prevent request queue
+                    suspendPolling = true;
+                    
                     const response = await fetch(`${API_BASE}/attendance/reset`, { method: 'POST' });
                     const data = await response.json();
                     
@@ -454,9 +489,17 @@
                         // Clear all checkboxes
                         document.querySelectorAll('[id^="check_"]').forEach(cb => cb.checked = false);
                         document.querySelectorAll('[id^="time_"]').forEach(t => t.textContent = '--:--:--');
+                        
+                        // Resume polling after reset
+                        suspendPolling = false;
+                        console.log('🔄 Refreshing attendance data after reset...');
+                        updateStatus();
                     }
                 } catch (error) {
                     showMessage('❌ Failed to reset attendance', 'error');
+                    console.error('Reset attendance error:', error);
+                } finally {
+                    suspendPolling = false;
                 }
             }
         }
@@ -483,35 +526,47 @@
         async function resetHistory() {
             if (confirm('Reset detection history?')) {
                 try {
+                    // Suspend polling during reset untuk prevent request queue
+                    suspendPolling = true;
+                    
                     const response = await fetch(`${API_BASE}/history/reset`, { method: 'POST' });
                     const data = await response.json();
                     if (data.status === 'success') {
                         showMessage('✅ Detection history cleared', 'success');
                         document.getElementById('history').innerHTML = '';
+                        
+                        // Resume polling after reset
+                        suspendPolling = false;
+                        // Force refresh status immediately
+                        console.log('🔄 Refreshing history data after reset...');
+                        updateStatus();
                     }
                 } catch (error) {
                     showMessage('❌ Failed to reset history', 'error');
+                    console.error('Reset history error:', error);
+                } finally {
+                    suspendPolling = false;
                 }
             }
         }
         
-        // Event listeners
-        elements.loadDatasetBtn.addEventListener('click', loadDataset);
-        elements.startBtn.addEventListener('click', startCamera);
-        elements.stopBtn.addEventListener('click', stopCamera);
-        elements.exportHistoryBtn.addEventListener('click', exportHistory);
-        elements.resetHistoryBtn.addEventListener('click', resetHistory);
-        elements.resetAttendanceBtn.addEventListener('click', resetAttendance);
+        // Event listeners - remove old ones first to prevent duplicates
+        document.getElementById('loadDatasetBtn').onclick = loadDataset;
+        document.getElementById('startBtn').onclick = startCamera;
+        document.getElementById('stopBtn').onclick = stopCamera;
+        document.getElementById('exportHistoryBtn').onclick = exportHistory;
+        document.getElementById('resetHistoryBtn').onclick = resetHistory;
+        document.getElementById('resetAttendanceBtn').onclick = resetAttendance;
 
         // Show reset button when camera starts
-        elements.startBtn.addEventListener('click', () => {
+        document.getElementById('startBtn').addEventListener('click', () => {
             setTimeout(() => {
                 elements.resetAttendanceBtn.classList.remove('hidden');
             }, 1000);
         });
 
         // Hide reset button when camera stops
-        elements.stopBtn.addEventListener('click', () => {
+        document.getElementById('stopBtn').addEventListener('click', () => {
             elements.resetAttendanceBtn.classList.add('hidden');
         });
         

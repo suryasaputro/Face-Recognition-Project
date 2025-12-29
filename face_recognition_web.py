@@ -130,6 +130,8 @@ person_detection_time = {}  # {name: start_time_in_seconds}
 attendance_threshold = 30  # seconds - auto-mark attendance kalau detected > 30 detik
 current_detected_person = None  # Track current person being detected
 firebase_saved_persons = set()  # Track persons already saved to Firebase
+reset_cooldown = 0  # Prevent rapid consecutive resets
+reset_cooldown_duration = 1.0  # seconds (increased dari 0.5 untuk prevent lag)
 
 
 def apply_brightness_contrast(frame, brightness=0, contrast=0):
@@ -306,25 +308,17 @@ def recognition_thread():
                             if person_name in person_detection_time:
                                 detection_duration = current_time.timestamp() - person_detection_time[person_name]
                                 
-                                # Auto-mark attendance jika > 30 detik dan belum tercatat hari ini
-                                if detection_duration >= attendance_threshold:
-                                    if person_name not in attendance_records:
-                                        attendance_records[person_name] = {
-                                            "timestamp": current_time.strftime("%H:%M:%S"),
-                                            "duration": int(detection_duration),
-                                            "date": current_time.strftime("%Y-%m-%d")
-                                        }
-                                        print(f"[ATTENDANCE] ✓ AUTO-MARKED: {person_name} at {attendance_records[person_name]['timestamp']}", flush=True)
-                                        person_detection_time.pop(person_name, None)  # Reset timer
-                        
-                                if person_name not in attendance_records:
+                                # Auto-mark attendance + add to history HANYA jika > 30 detik valid
+                                if detection_duration >= attendance_threshold and person_name not in attendance_records:
                                     attendance_records[person_name] = {
                                         "timestamp": current_time.strftime("%H:%M:%S"),
                                         "duration": int(detection_duration),
                                         "date": current_time.strftime("%Y-%m-%d")
                                     }
-                                    print(f"[ATTENDANCE] ✓ AUTO-MARKED: {person_name} at {attendance_records[person_name]['timestamp']}", flush=True)
+                                    print(f"[ATTENDANCE] ✓ AUTO-MARKED: {person_name} at {attendance_records[person_name]['timestamp']} (duration: {int(detection_duration)}s)", flush=True)
                                     person_detection_time.pop(person_name, None)  # Reset timer
+                                    
+                                    # Add to history HANYA saat attendance tercatat (setelah 30 detik)
                                     history_msg = {
                                         "timestamp": current_time.strftime("%H:%M:%S"),
                                         "date": current_time.strftime("%Y-%m-%d"),
@@ -349,6 +343,12 @@ def recognition_thread():
                             current_detection["confidence"] = 0.0
                             current_detection["distance"] = round(min_distance, 2)
                             current_detection["timestamp"] = datetime.now().strftime("%H:%M:%S")
+                        
+                        # RESET TIMER: Jika orang hilang, reset detection tracking
+                        if current_detected_person is not None:
+                            print(f"[ATTENDANCE] {current_detected_person} hilang - timer direset", flush=True)
+                            person_detection_time.pop(current_detected_person, None)
+                            current_detected_person = None
                 
             except Exception as e:
                 pass
@@ -371,9 +371,10 @@ def video_thread():
     # Keep track of last detected faces for continuous drawing
     last_box = []
     last_box_time = 0  # Timestamp untuk clear stale boxes
-    box_timeout = 30  # Keep boxes selama 30 frame (~1 detik) untuk smooth display
+    box_timeout = 15  # Keep boxes selama 15 frame (~500ms) untuk smooth continuous display tanpa ghost
     last_person = "Unknown"
     last_confidence = 0.0
+    consecutive_no_detection = 0  # Count frame tanpa deteksi, jangan reset immediate
     
     while is_running:
         try:
@@ -402,12 +403,14 @@ def video_thread():
                     
                     faces = face_cascade.detectMultiScale(
                         gray,
-                        scaleFactor=1.1,
-                        minNeighbors=6,  # Lebih strict (5->6) untuk reduce flicker
-                        minSize=(30, 30)
+                        scaleFactor=1.05,  # Lebih sensitif untuk detect lebih baik
+                        minNeighbors=8,  # Lebih strict untuk reduce false positives
+                        minSize=(60, 60),  # Minimal face size lebih besar
+                        maxSize=(400, 400)  # Jangan terlalu besar
                     )
                     
                     if len(faces) > 0:
+                        consecutive_no_detection = 0  # Reset counter
                         # Simple duplicate removal: keep larger boxes
                         faces_list = []
                         for (x, y, w, h) in faces:
@@ -449,7 +452,17 @@ def video_thread():
                         last_box = detected_boxes
                         last_box_time = frame_count  # Update timestamp
                     else:
-                        last_box = []
+                        consecutive_no_detection += 1
+                        # Hanya clear box jika sudah lebih dari 30 frame tanpa deteksi
+                        if consecutive_no_detection > 30:
+                            last_box = []
+                        
+                        # RESET TIMER: Jika orang hilang > 15 frame, reset detection tracking
+                        if consecutive_no_detection == 15:  # ~500ms of no detection
+                            if current_detected_person is not None:
+                                print(f"[ATTENDANCE] {current_detected_person} hilang > 500ms - timer direset", flush=True)
+                                person_detection_time.pop(current_detected_person, None)
+                                current_detected_person = None
                         
                 except Exception as e:
                     print(f"⚠️ Face detection error: {e}", flush=True)
@@ -458,23 +471,26 @@ def video_thread():
             if last_box and (frame_count - last_box_time) > box_timeout:
                 last_box = []
             
-            # Draw box and name on EVERY frame (smooth display)
+            # Draw box and name HANYA jika ada valid detection (no ghost boxes)
+            # Pertahankan box selama confidence stabil
             if last_box:
-                # Get latest detection from current_detection
+                # Get latest detection dari recognition thread
                 with detection_lock:
-                    person_name = current_detection.get("name", "Unknown")
+                    person_name = current_detection.get("name", "--")
                     confidence = current_detection.get("confidence", 0.0)
                 
-                # Draw ALL boxes
-                for box in last_box:
-                    x_min, y_min, x_max, y_max = box
-                    color = (0, 255, 0)  # GREEN
-                    cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), color, 3)
-                    
-                    label = f"{person_name} ({confidence})"
-                    label_y = max(y_min - 15, 15)
-                    cv2.putText(frame, label, (x_min, label_y), 
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+                # Hanya draw jika ada valid recognition dengan confidence cukup
+                if person_name != "--" and confidence > 0.4:
+                    # Draw ALL boxes
+                    for box in last_box:
+                        x_min, y_min, x_max, y_max = box
+                        color = (0, 255, 0)  # GREEN
+                        cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), color, 3)
+                        
+                        label = f"{person_name} ({confidence})"
+                        label_y = max(y_min - 15, 15)
+                        cv2.putText(frame, label, (x_min, label_y), 
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
             
             # Save current frame
             with frame_lock:
@@ -693,15 +709,18 @@ def api_get_attendance():
     # Buat checklist dari semua nama di dataset
     checklist = {}
     for name in known_face_names:
+        att_data = attendance_records.get(name, {})
         checklist[name] = {
             "name": name,
             "checked": name in attendance_records,
-            "timestamp": attendance_records.get(name, {}).get('timestamp', '--')
+            "timestamp": att_data.get('timestamp', '--'),
+            "date": att_data.get('date', '--')
         }
     
     return jsonify({
         "status": "success",
         "checklist": checklist,
+        "date": datetime.now().strftime("%Y-%m-%d"),
         "count": len(attendance_records)
     })
 
@@ -709,7 +728,17 @@ def api_get_attendance():
 @app.route('/api/attendance/reset', methods=['POST'])
 def api_reset_attendance():
     """Reset attendance records"""
-    global attendance_records, current_detected_person, person_detection_time, current_detection, firebase_saved_persons
+    global attendance_records, current_detected_person, person_detection_time, current_detection, firebase_saved_persons, reset_cooldown
+    
+    # Prevent rapid consecutive resets (cooldown 500ms)
+    current_time = time.time()
+    if current_time - reset_cooldown < reset_cooldown_duration:
+        return jsonify({
+            "status": "cooldown",
+            "message": "Please wait before resetting again"
+        })
+    
+    reset_cooldown = current_time
     attendance_records = {}
     current_detected_person = None
     person_detection_time = {}
@@ -751,7 +780,17 @@ def api_export_history():
 @app.route('/api/history/reset', methods=['POST'])
 def api_reset_history():
     """Reset detection history"""
-    global detection_history
+    global detection_history, reset_cooldown
+    
+    # Prevent rapid consecutive resets (cooldown 500ms)
+    current_time = time.time()
+    if current_time - reset_cooldown < reset_cooldown_duration:
+        return jsonify({
+            "status": "cooldown",
+            "message": "Please wait before resetting again"
+        })
+    
+    reset_cooldown = current_time
     detection_history = []
     print("[HISTORY] 🔄 Reset detection history", flush=True)
     return jsonify({"status": "success", "message": "Detection history reset"})
