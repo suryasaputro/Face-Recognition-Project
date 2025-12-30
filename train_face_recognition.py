@@ -14,6 +14,15 @@ import numpy as np
 import pickle
 from pathlib import Path
 import logging
+from PIL import Image
+import io
+
+# Register pillow-heif for HEIC/HEIF support
+try:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except ImportError:
+    print("⚠️  pillow-heif not installed. HEIC support may be limited.")
 
 # Suppress warnings
 logging.getLogger('tensorflow').setLevel(logging.ERROR)
@@ -27,6 +36,77 @@ face_cascade = cv2.CascadeClassifier(
 dataset_path = Path(__file__).parent / 'dataset'
 model_dir = Path(__file__).parent / 'models'
 model_dir.mkdir(exist_ok=True)
+
+def detect_image_format(file_path):
+    """Detect actual image format dari file header/magic bytes"""
+    try:
+        with open(file_path, 'rb') as f:
+            header = f.read(12)
+        
+        # Check file signatures
+        if header[:4] == b'\xff\xd8\xff\xe0' or header[:4] == b'\xff\xd8\xff\xe1':
+            return 'JPEG'
+        elif header[:8] == b'\x89PNG\r\n\x1a\n':
+            return 'PNG'
+        elif header[:4] == b'ftyp':  # HEIC/HEIF/MOV
+            # Check subtype at bytes 4-8
+            if len(header) >= 12:
+                subtype = header[4:8]
+                if subtype in [b'heic', b'heix', b'hevc', b'hevx', b'mif1']:
+                    return 'HEIC'
+            return 'HEIC'  # Default to HEIC for ftyp
+        elif header[:2] == b'BM':
+            return 'BMP'
+        elif header[:4] == b'RIFF' and len(header) >= 12 and header[8:12] == b'WEBP':
+            return 'WEBP'
+        elif header[:4] == b'\x00\x00\x01\x00':
+            return 'ICO'
+        elif header[:4] == b'GIF8':
+            return 'GIF'
+        else:
+            return None
+    except:
+        return None
+
+def load_image(image_path):
+    """Load image dari berbagai format (JPG, PNG, HEIC, BMP, WebP, dll)"""
+    try:
+        # Detect actual format dari file content, bukan extension
+        actual_format = detect_image_format(image_path)
+        
+        # Coba baca dengan PIL
+        try:
+            pil_image = Image.open(image_path)
+            pil_image.load()  # Force load untuk detect corruption
+            
+            # Convert ke RGB jika perlu
+            if pil_image.mode == 'RGBA':
+                # Create white background untuk RGBA
+                background = Image.new('RGB', pil_image.size, (255, 255, 255))
+                background.paste(pil_image, mask=pil_image.split()[3])
+                pil_image = background
+            elif pil_image.mode != 'RGB':
+                pil_image = pil_image.convert('RGB')
+            
+            # Convert PIL Image ke numpy array
+            img_array = np.array(pil_image)
+            
+            # Convert RGB ke BGR untuk OpenCV
+            img_array = cv2.cvtColor(img_array, cv2.COLOR_RGB2BGR)
+            
+            return img_array
+            
+        except Exception as pil_error:
+            # Jika PIL gagal, coba OpenCV sebagai fallback
+            image = cv2.imread(str(image_path))
+            if image is None:
+                # Provide more detailed error info
+                detail = f" (detected as {actual_format})" if actual_format else ""
+                raise Exception(f"Both PIL and OpenCV failed{detail}: {str(pil_error)[:100]}")
+            return image
+            
+    except Exception as e:
+        raise Exception(f"Cannot load image: {e}")
 
 def extract_face_feature(face_roi):
     """Extract feature dari wajah menggunakan HOG (Histogram of Oriented Gradients)"""
@@ -70,7 +150,17 @@ def load_and_process_dataset():
             continue
         
         person_name = person_folder.name
-        photos = sorted(person_folder.glob('*.[jJ][pP]*'))
+        
+        # Support multiple image formats: JPG, PNG, HEIC, HEIF, BMP, WebP, etc
+        supported_extensions = ['*.jpg', '*.JPG', '*.jpeg', '*.JPEG', 
+                               '*.png', '*.PNG', 
+                               '*.heic', '*.HEIC', '*.heif', '*.HEIF',
+                               '*.bmp', '*.BMP',
+                               '*.webp', '*.WEBP']
+        photos = []
+        for ext in supported_extensions:
+            photos.extend(sorted(person_folder.glob(ext)))
+        photos = sorted(set(photos))  # Remove duplicates and sort
         
         if not photos:
             print(f"⚠️  {person_name}: No photos found")
@@ -81,8 +171,8 @@ def load_and_process_dataset():
         
         for photo_path in photos:
             try:
-                # Read image
-                image = cv2.imread(str(photo_path))
+                # Read image dengan support multiple formats
+                image = load_image(photo_path)
                 if image is None:
                     print(f"   ⚠️  {photo_path.name}: Cannot read image")
                     continue

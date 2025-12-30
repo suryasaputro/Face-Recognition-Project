@@ -398,16 +398,12 @@ def video_thread():
                 try:
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     
-                    # Apply CLAHE untuk improve contrast (better detection di berbagai lighting)
-                    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-                    gray = clahe.apply(gray)
-                    
+                    # SAME preprocessing as training script (no CLAHE here)
                     faces = face_cascade.detectMultiScale(
                         gray,
-                        scaleFactor=1.05,  # Lebih sensitif untuk detect lebih baik
-                        minNeighbors=8,  # Lebih strict untuk reduce false positives
-                        minSize=(60, 60),  # Minimal face size lebih besar
-                        maxSize=(400, 400)  # Jangan terlalu besar
+                        scaleFactor=1.1,    # SAMA dengan training
+                        minNeighbors=5,     # SAMA dengan training  
+                        minSize=(30, 30)    # SAMA dengan training
                     )
                     
                     if len(faces) > 0:
